@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Tara</title>
+<style>
+:root{--a:#2dd4bf}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:#000;color:#fff;font:15px system-ui,sans-serif;overflow:hidden;overscroll-behavior:none}
+#v{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000;transition:opacity .08s}
+#msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:32px;color:#aaa;pointer-events:none}
+#top{position:fixed;top:0;right:0;display:flex;gap:8px;padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 0 12px}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:24px max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));background:linear-gradient(transparent,#000a 35%)}
+#strip{display:flex;gap:8px;overflow-x:auto;margin-bottom:10px}
+#strip:empty{display:none}
+#strip img,#strip .ph{height:72px;min-width:52px;flex:none;border-radius:6px;border:2px solid #fff4;background:#222}
+#row{display:flex;align-items:center;justify-content:space-between}
+button{font:inherit;color:#fff;background:#fff2;border:0;border-radius:22px;padding:12px 16px;min-width:84px}
+button.p{background:var(--a);color:#042f2e;font-weight:600}
+#shot{width:72px;height:72px;min-width:0;padding:0;border-radius:50%;background:#fff;border:5px solid #fff6;background-clip:padding-box}
+#shot:active{transform:scale(.92)}
+.ov{position:fixed;inset:0;background:#000d;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:5}
+#done button{width:220px}
+#ed{background:#111;justify-content:flex-end;gap:0;padding:0}
+#edc{flex:1;min-height:0;width:100%;touch-action:none}
+#ed .bt{display:flex;gap:8px;justify-content:space-between;width:100%;padding:10px max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+#ed .bt button{min-width:44px;padding:12px 14px}
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<div id="msg">Kamera başlatılıyor…</div>
+<div id="top"><button id="hd" title="Tam çözünürlüklü fotoğraf (Android Chrome); daha yavaş"></button><button id="mode"></button></div>
+<div id="bar">
+  <div id="strip"></div>
+  <div id="row">
+    <button id="gal">Galeri</button>
+    <button id="shot" aria-label="Çek"></button>
+    <button id="pdf" class="p">PDF</button>
+  </div>
+</div>
+<input id="fg" type="file" accept="image/*" multiple hidden>
+<input id="fc" type="file" accept="image/*" capture="environment" hidden>
+
+<div id="ed" class="ov" hidden>
+  <canvas id="edc"></canvas>
+  <div class="bt"><button id="del">Sil</button><button id="rot">↻ Döndür</button><button id="rst">Sıfırla</button><button id="ok" class="p">Tamam</button></div>
+</div>
+<div id="done" class="ov" hidden>
+  <div id="dm"></div>
+  <button id="sh" class="p">Paylaş / Yazdır</button>
+  <button id="dl" class="p">İndir</button>
+  <button id="nw">Yeni belge</button>
+  <button id="cl">Kapat</button>
+</div>
+<div id="busy" class="ov" hidden></div>
+
+<script>
+const $ = s => document.querySelector(s), tick = () => new Promise(r => setTimeout(r));
+const MAXSRC = 4096, MAXOUT = 2800, UP = 1.6, SMALL = 960;  // px (uzun kenar): saklanan kare / PDF'e giren sayfa / en fazla büyütme çarpanı / küçük resim kaynağı
+const FULL = [[0,0],[1,0],[1,1],[0,1]];                    // köşeler: sol-üst, sağ-üst, sağ-alt, sol-alt (0..1)
+const MODES = [['doc','Renkli'],['bw','Siyah-Beyaz'],['orig','Orijinal']];
+const pages = []; let mi = 0, pdf = null, hd = false;
+try { hd = localStorage.getItem('hd') === '1'; } catch (e) {}
+const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
+const clamp = v => Math.min(1, Math.max(0, v));
+
+/* ---------- kamera ---------- */
+let stream = null;
+async function startCam() {
+  if (!navigator.mediaDevices?.getUserMedia) { $('#msg').textContent = 'Canlı kamera için HTTPS gerekir. Çekim butonu sistem kamerasını açar; Galeri de kullanılabilir.'; return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+    $('#v').srcObject = stream; $('#msg').hidden = true;
+    stream.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  } catch (e) { $('#msg').textContent = 'Kamera açılamadı (' + e.name + '). Galeri ile ekleyebilirsin.'; }
+}
+function fit(src, w, h, max = MAXSRC) {
+  const s = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas');
+  c.width = Math.round(w * s); c.height = Math.round(h * s);
+  c.getContext('2d', { willReadFrequently: true }).drawImage(src, 0, 0, c.width, c.height); return c;
+}
+function sharpness(c) {                                    // gradient enerjisi: büyük = keskin
+  const s = Math.min(1, 960 / Math.max(c.width, c.height)), w = Math.round(c.width * s), h = Math.round(c.height * s), t = document.createElement('canvas');
+  t.width = w; t.height = h; const x = t.getContext('2d'); x.drawImage(c, 0, 0, w, h); const p = x.getImageData(0, 0, w, h).data; let e = 0;
+  for (let y = 1; y < h; y++) for (let i = 1; i < w; i++) { const k = 4 * (y * w + i), dx = p[k + 1] - p[k - 3], dy = p[k + 1] - p[k - 4 * w + 1]; e += dx * dx + dy * dy; }
+  return e;
+}
+async function still(t) {                                  // HD: sensörün tam çözünürlüklü fotoğrafı (Android Chrome); olmazsa null
+  try {
+    const ic = new ImageCapture(t), W = (await ic.getPhotoCapabilities()).imageWidth;
+    const b = await createImageBitmap(await ic.takePhoto(W ? { imageWidth: Math.min(W.max, MAXSRC) } : undefined));
+    const c = fit(b, b.width, b.height); b.close?.(); return c;
+  } catch (e) { return null; }
+}
+let shooting = false;
+async function snap() {
+  const v = $('#v'), t = stream?.getVideoTracks()[0];
+  if (!t || t.readyState !== 'live' || !v.videoWidth) return $('#fc').click();
+  if (shooting) return; shooting = true;
+  try {
+    v.style.opacity = .25; setTimeout(() => v.style.opacity = 1, 90); navigator.vibrate?.(12);
+    let best = hd && self.ImageCapture ? await still(t) : null;
+    if (!best) {                                           // 3 ardışık kareden en keskinini al (titreme/odak kayması azalır)
+      let bs = -1;
+      for (let i = 0; i < 3; i++) {
+        const c = fit(v, v.videoWidth, v.videoHeight), s = sharpness(c);
+        if (s > bs) { if (best) best.width = 0; bs = s; best = c; } else c.width = 0;
+        if (i < 2) await new Promise(r => setTimeout(r, 70));
+      }
+    }
+    add(best);
+  } finally { shooting = false; }
+}
+async function addFiles(files) {
+  let bad = 0;
+  for (const f of files) {
+    try { const b = await createImageBitmap(f); add(fit(b, b.width, b.height)); b.close?.(); } catch (e) { bad++; }
+    await tick();
+  }
+  if (bad) alert(bad + ' dosya okunamadı (desteklenmeyen biçim olabilir).');
+}
+
+/* ---------- sayfa listesi ---------- */
+function add(c) {
+  const p = {};
+  p.ready = (async () => {
+    try { p.corners = detect(c); } catch (e) { p.corners = FULL.map(a => [...a]); }
+    p.blob = await toBlob(c, .92) || await toBlob(c, .8); await update(p, c);
+  })().catch(console.error);
+  pages.push(p); drawStrip(); $('#strip').scrollLeft = 1e6;
+}
+async function load(p) {
+  const b = await createImageBitmap(p.blob), c = document.createElement('canvas');
+  c.width = b.width; c.height = b.height; c.getContext('2d', { willReadFrequently: true }).drawImage(b, 0, 0); b.close?.(); return c;
+}
+async function update(p, c) {                              // küçük resmi yenile (c verilirse küçük kaynak kopya da yenilenir)
+  if (c) { if (p.small) p.small.width = 0; p.small = fit(c, c.width, c.height, SMALL); }
+  const r = render(p.small, p.corners, 240, MODES[mi][0]), t = URL.createObjectURL(await toBlob(r, .7)); r.width = 0;
+  if (!pages.includes(p)) return URL.revokeObjectURL(t);
+  if (p.thumb) URL.revokeObjectURL(p.thumb);
+  p.thumb = t; drawStrip();
+}
+function drawStrip() {
+  const s = $('#strip'), sl = s.scrollLeft; s.innerHTML = '';
+  pages.forEach((p, i) => {
+    const e = document.createElement(p.thumb ? 'img' : 'div'); if (p.thumb) e.src = p.thumb; else e.className = 'ph';
+    e.onclick = () => openEd(i); s.append(e);
+  });
+  s.scrollLeft = sl; $('#pdf').textContent = 'PDF' + (pages.length ? ' (' + pages.length + ')' : '');
+}
+
+/* ---------- belge köşelerini bul (Otsu + en büyük parlak bölge) ---------- */
+function blur(a, w, h, r) {
+  const t = new Float32Array(w * h), o = new Float32Array(w * h), n = 2 * r + 1, cl = (v, m) => v < 0 ? 0 : v > m ? m : v;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let k = -r; k <= r; k++) s += a[y * w + cl(x + k, w - 1)]; t[y * w + x] = s / n; }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let k = -r; k <= r; k++) s += t[cl(y + k, h - 1) * w + x]; o[y * w + x] = s / n; }
+  return o;
+}
+function otsu(a) {
+  const hist = new Float64Array(256); for (const v of a) hist[Math.min(255, Math.max(0, v | 0))]++;
+  let tot = a.length, sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let wb = 0, sb = 0, best = 0, th = 127;
+  for (let i = 0; i < 256; i++) { wb += hist[i]; if (!wb) continue; const wf = tot - wb; if (!wf) break; sb += i * hist[i];
+    const d = sb / wb - (sum - sb) / wf, v = wb * wf * d * d; if (v > best) { best = v; th = i; } }
+  return th;
+}
+function hull(P) {                                          // dış bükey zarf (monotone chain)
+  P.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
+  for (const p of P) { while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  for (let i = P.length - 1; i >= 0; i--) { const p = P[i]; while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  lo.pop(); up.pop(); return lo.concat(up);
+}
+function quad(m, w, h) {                                    // m: 1=önplan. Delikleri doldur, en büyük parçayı seç, zarfından en büyük alanlı 4 köşeyi döndür
+  const bg = new Uint8Array(w * h), st = [], push = i => { if (!m[i] && !bg[i]) { bg[i] = 1; st.push(i); } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); } for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (st.length) { const i = st.pop(), x = i % w, y = (i / w) | 0; if (x > 0) push(i - 1); if (x < w - 1) push(i + 1); if (y > 0) push(i - w); if (y < h - 1) push(i + w); }
+  const lab = new Int32Array(w * h); let best = 0, bn = 0, id = 0;
+  const go = i => { if (!bg[i] && !lab[i]) { lab[i] = id; st.push(i); } };
+  for (let s = 0; s < w * h; s++) {
+    if (bg[s] || lab[s]) continue; id++; let n = 0; go(s);
+    while (st.length) { const i = st.pop(), x = i % w, y = (i / w) | 0; n++; if (x > 0) go(i - 1); if (x < w - 1) go(i + 1); if (y > 0) go(i - w); if (y < h - 1) go(i + w); }
+    if (n > bn) { bn = n; best = id; }
+  }
+  if (bn < .12 * w * h) return null;
+  const P = [];                                             // her satırın en sol / en sağ piksel kenarı
+  for (let y = 0; y < h; y++) { let a = -1, b = -1; for (let x = 0; x < w; x++) if (lab[y * w + x] === best) { if (a < 0) a = x; b = x; } if (a >= 0) P.push([a, y], [a, y + 1], [b + 1, y], [b + 1, y + 1]); }
+  const H = hull(P), n = H.length; let q = null, ba = 0;
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {   // köşegen H[i]-H[j]; iki yanındaki en uzak noktalar
+    const A = H[i], dx = H[j][0] - A[0], dy = H[j][1] - A[1]; let mx = 0, mn = 0, ci = -1, di = -1;
+    for (let k = 0; k < n; k++) { if (k === i || k === j) continue; const s = dx * (H[k][1] - A[1]) - dy * (H[k][0] - A[0]); if (s > mx) { mx = s; ci = k; } if (s < mn) { mn = s; di = k; } }
+    if (ci >= 0 && di >= 0 && mx - mn > ba) { ba = mx - mn; q = [A, H[ci], H[j], H[di]]; }
+  }
+  if (!q || ba / 2 < .1 * w * h) return null;
+  const cx = q.reduce((t, p) => t + p[0], 0) / 4, cy = q.reduce((t, p) => t + p[1], 0) / 4;
+  q.sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));      // saat yönü
+  let s0 = 0; q.forEach((p, i) => { if (p[0] + p[1] < q[s0][0] + q[s0][1]) s0 = i; });         // sol-üst başa
+  return q.slice(s0).concat(q.slice(0, s0));
+}
+function fin(q, w, h) {                                     // kare ≥3 kenara dayanıyorsa tüm kare; değilse köşeleri 2px içeri çek (kenarda koyu şerit kalmasın)
+  const e = 2, xs = q.map(p => p[0]), ys = q.map(p => p[1]);
+  if ((Math.min(...xs) <= e) + (Math.max(...xs) >= w - e) + (Math.min(...ys) <= e) + (Math.max(...ys) >= h - e) >= 3) return FULL.map(a => [...a]);
+  const cx = xs.reduce((a, b) => a + b) / 4, cy = ys.reduce((a, b) => a + b) / 4;
+  return q.map(([x, y]) => [clamp((x + Math.sign(cx - x) * 2) / w), clamp((y + Math.sign(cy - y) * 2) / h)]);
+}
+function detect(c) {
+  const s = Math.min(1, 320 / Math.max(c.width, c.height)), w = Math.max(8, Math.round(c.width * s)), h = Math.max(8, Math.round(c.height * s));
+  const t = document.createElement('canvas'); t.width = w; t.height = h; const x = t.getContext('2d', { willReadFrequently: true }); x.drawImage(c, 0, 0, w, h);
+  const px = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) g[i] = .299 * px[4 * i] + .587 * px[4 * i + 1] + .114 * px[4 * i + 2];
+  const b = blur(g, w, h, 2), th = otsu(b);
+  for (const pol of [1, -1]) {                              // önce açık renkli belge, olmazsa koyu
+    const m = new Uint8Array(w * h); for (let i = 0; i < w * h; i++) m[i] = (pol > 0 ? b[i] > th : b[i] <= th) ? 1 : 0;
+    const q = quad(m, w, h); if (q) return fin(q, w, h);
+  }
+  return FULL.map(a => [...a]);
+}
+
+/* ---------- düzleştir (perspektif) + tarama görünümü ---------- */
+function render(c, q, max, mode) {
+  const W = c.width, H = c.height, P = q.map(a => [a[0] * W, a[1] * H]), L = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let w = (L(P[0], P[1]) + L(P[3], P[2])) / 2, h = (L(P[0], P[3]) + L(P[1], P[2])) / 2;
+  const mx = Math.max(w, h) || 1, s = Math.min(max, mx * UP) / mx; w = Math.max(8, Math.round(w * s)); h = Math.max(8, Math.round(h * s));   // küçük sayfa en fazla UP kat büyütülür
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = P, sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+  const dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, den = dx1 * dy2 - dx2 * dy1;
+  const G = Math.abs(den) > 1e-9 ? (sx * dy2 - dx2 * sy) / den : 0, K = Math.abs(den) > 1e-9 ? (dx1 * sy - sx * dy1) / den : 0;
+  const A = x1 - x0 + G * x1, B = x3 - x0 + K * x3, D = y1 - y0 + G * y1, E = y3 - y0 + K * y3;   // birim kare -> dörtgen
+  const src = c.getContext('2d').getImageData(0, 0, W, H).data, img = new ImageData(w, h), o = img.data, W1 = W - 1, H1 = H - 1;
+  for (let y = 0; y < h; y++) {
+    const v = (y + .5) / h;
+    for (let x = 0; x < w; x++) {
+      const u = (x + .5) / w, z = G * u + K * v + 1, fx = (A * u + B * v + x0) / z - .5, fy = (D * u + E * v + y0) / z - .5;
+      const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
+      const a = ix < 0 ? 0 : ix > W1 ? W1 : ix, b = ix + 1 < 0 ? 0 : ix + 1 > W1 ? W1 : ix + 1;
+      const c0 = iy < 0 ? 0 : iy > H1 ? H1 : iy, d0 = iy + 1 < 0 ? 0 : iy + 1 > H1 ? H1 : iy + 1;
+      const p00 = 4 * (c0 * W + a), p10 = 4 * (c0 * W + b), p01 = 4 * (d0 * W + a), p11 = 4 * (d0 * W + b), i = 4 * (y * w + x);
+      const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+      o[i] = src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11;
+      o[i + 1] = src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11;
+      o[i + 2] = src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11;
+      o[i + 3] = 255;
+    }
+  }
+  enhance(img, mode);
+  const r = document.createElement('canvas'); r.width = w; r.height = h; r.getContext('2d').putImageData(img, 0, 0); return r;
+}
+const lut = (lo, hi, soft) => Uint8Array.from({ length: 256 }, (_, i) => { let t = Math.min(1, Math.max(0, (i - lo) / (hi - lo))); if (soft) t = t * t * (3 - 2 * t); return Math.round(255 * t); });
+const LC = lut(25, 225, 0), LG = lut(95, 205, 1);          // LG: gri tonlu yazıyı siyaha, kağıdı beyaza iter
+function enhance(img, mode) {                               // 1) gölge/aydınlık gider: piksel / yerel arka plan  2) unsharp mask ile yazı kenarlarını keskinleştir
+  if (mode === 'orig') return;
+  const { width: w, height: h, data: d } = img, k = Math.max(3, Math.round(Math.max(w, h) / 70)), bw = Math.ceil(w / k), bh = Math.ceil(h / k);
+  let bg = [0, 1, 2].map(() => new Float32Array(bw * bh));
+  const [R0, G0, B0] = bg;
+  for (let y = 0; y < h; y++) { const r = ((y / k) | 0) * bw; for (let x = 0; x < w; x++) { const j = r + ((x / k) | 0), i = 4 * (y * w + x);
+    if (d[i] > R0[j]) R0[j] = d[i]; if (d[i + 1] > G0[j]) G0[j] = d[i + 1]; if (d[i + 2] > B0[j]) B0[j] = d[i + 2]; } }
+  const [R, G, B] = bg = bg.map(a => blur(blur(a, bw, bh, 1), bw, bh, 1));
+  for (const Z of bg) { const s = Float32Array.from(Z).sort(), f = .4 * s[Math.floor(s.length * .9)]; for (let i = 0; i < Z.length; i++) if (Z[i] < f) Z[i] = f; }   // büyük koyu alanlar (fotoğraf/blok) beyaza yıkanmasın
+  const ax = (n, N) => { const i0 = new Int32Array(n), i1 = new Int32Array(n), t = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const f = Math.min(N - 1, Math.max(0, (i + .5) / k - .5)), a = Math.floor(f); i0[i] = a; i1[i] = Math.min(N - 1, a + 1); t[i] = f - a; } return [i0, i1, t]; };
+  const [xa, xb, xt] = ax(w, bw), [ya, yb, yt] = ax(h, bh), gray = mode === 'bw', Y = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const ra = ya[y] * bw, rb = yb[y] * bw, wy = yt[y];
+    for (let x = 0; x < w; x++) {
+      const a = ra + xa[x], b = ra + xb[x], c = rb + xa[x], e = rb + xb[x], wx = xt[x], i = 4 * (y * w + x);
+      const w0 = (1 - wx) * (1 - wy), w1 = wx * (1 - wy), w2 = (1 - wx) * wy, w3 = wx * wy;
+      const r = Math.min(255, d[i] * 255 / (R[a] * w0 + R[b] * w1 + R[c] * w2 + R[e] * w3 || 1)), g = Math.min(255, d[i + 1] * 255 / (G[a] * w0 + G[b] * w1 + G[c] * w2 + G[e] * w3 || 1)),
+        q = Math.min(255, d[i + 2] * 255 / (B[a] * w0 + B[b] * w1 + B[c] * w2 + B[e] * w3 || 1));
+      d[i] = r; d[i + 1] = g; d[i + 2] = q; Y[y * w + x] = .299 * r + .587 * g + .114 * q;
+    }
+  }
+  const Yb = blur(Y, w, h, Math.max(w, h) < 1800 ? 1 : 2), amt = gray ? 2.4 : 1.5, cl = v => v < 0 ? 0 : v > 255 ? 255 : v | 0;
+  for (let p = 0; p < w * h; p++) {
+    const dl = amt * (Y[p] - Yb[p]), i = 4 * p;
+    if (gray) d[i] = d[i + 1] = d[i + 2] = LG[cl(Y[p] + dl)];
+    else { d[i] = LC[cl(d[i] + dl)]; d[i + 1] = LC[cl(d[i + 1] + dl)]; d[i + 2] = LC[cl(d[i + 2] + dl)]; }
+  }
+}
+
+/* ---------- PDF (bağımlılıksız, JPEG gömülü) ---------- */
+async function buildPdf() {
+  const list = [...pages]; await Promise.all(list.map(p => p.ready));                  // PDF sırasında eklenen sayfalar dışarıda kalır
+  const enc = new TextEncoder(), parts = [], off = [], n = list.length; let len = 0;
+  const put = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  put(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+  const obj = (id, body) => { off[id] = len; put(id + ' 0 obj\n' + body + '\nendobj\n'); };
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Count ${n} /Kids [${list.map((_, i) => (3 + 3 * i) + ' 0 R').join(' ')}] >>`);
+  for (let i = 0; i < n; i++) {
+    $('#busy').textContent = `Sayfa ${i + 1}/${n} işleniyor…`; await tick();
+    const src = await load(list[i]), r = render(src, list[i].corners, MAXOUT, MODES[mi][0]); src.width = 0;
+    const jpg = new Uint8Array(await (await toBlob(r, .88)).arrayBuffer()), rw = r.width, rh = r.height; r.width = 0;
+    const land = rw > rh, PW = land ? 841.89 : 595.28, PH = land ? 595.28 : 841.89, M = 14;     // A4, yönü sayfaya göre
+    const s = Math.min((PW - 2 * M) / rw, (PH - 2 * M) / rh), iw = rw * s, ih = rh * s;
+    const cs = `q ${iw.toFixed(2)} 0 0 ${ih.toFixed(2)} ${((PW - iw) / 2).toFixed(2)} ${((PH - ih) / 2).toFixed(2)} cm /I Do Q`;
+    obj(3 + 3 * i, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /I ${5 + 3 * i} 0 R >> >> /Contents ${4 + 3 * i} 0 R >>`);
+    obj(4 + 3 * i, `<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+    off[5 + 3 * i] = len;
+    put(`${5 + 3 * i} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${rw} /Height ${rh} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`);
+    put(jpg); put('\nendstream\nendobj\n');
+  }
+  const N = 3 * n + 3, xo = len; let x = `xref\n0 ${N}\n0000000000 65535 f \n`;
+  for (let i = 1; i < N; i++) x += String(off[i]).padStart(10, '0') + ' 00000 n \n';
+  put(x + `trailer\n<< /Size ${N} /Root 1 0 R >>\nstartxref\n${xo}\n%%EOF\n`);
+  const blob = new Blob(parts, { type: 'application/pdf' }); blob.n = n; return blob;
+}
+
+/* ---------- köşe düzenleyici ---------- */
+let E = null; const edc = $('#edc');
+async function openEd(i) {
+  const p = pages[i]; await p.ready; if (!p.blob) return;
+  E = { p, c: await load(p), q: p.corners.map(a => [...a]), rot: 0, drag: -1 }; $('#ed').hidden = false; layout();
+}
+function layout() {
+  const d = devicePixelRatio || 1, cw = edc.clientWidth, ch = edc.clientHeight, m = 28, s = Math.min((cw - 2 * m) / E.c.width, (ch - 2 * m) / E.c.height);
+  edc.width = cw * d; edc.height = ch * d;
+  Object.assign(E, { cw, ch, d, s, ox: (cw - E.c.width * s) / 2, oy: (ch - E.c.height * s) / 2 }); paint();
+}
+const pt = ([x, y]) => [E.ox + x * E.c.width * E.s, E.oy + y * E.c.height * E.s];
+function paint() {
+  const x = edc.getContext('2d'); x.setTransform(E.d, 0, 0, E.d, 0, 0); x.clearRect(0, 0, E.cw, E.ch);
+  x.drawImage(E.c, E.ox, E.oy, E.c.width * E.s, E.c.height * E.s);
+  const P = E.q.map(pt); x.beginPath(); P.forEach((p, i) => i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1])); x.closePath();
+  x.fillStyle = '#2dd4bf22'; x.fill(); x.strokeStyle = '#2dd4bf'; x.lineWidth = 2; x.stroke();
+  x.fillStyle = '#2dd4bf'; P.forEach(p => { x.beginPath(); x.arc(p[0], p[1], 13, 0, 7); x.fill(); });
+}
+edc.onpointerdown = e => {
+  if (!E) return; const r = edc.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; let b = -1, bd = 48;
+  E.q.map(pt).forEach((p, i) => { const d = Math.hypot(p[0] - x, p[1] - y); if (d < bd) { bd = d; b = i; } });
+  E.drag = b; if (b >= 0) edc.setPointerCapture(e.pointerId);
+};
+edc.onpointermove = e => {
+  if (!E || E.drag < 0) return; const r = edc.getBoundingClientRect();
+  E.q[E.drag] = [clamp((e.clientX - r.left - E.ox) / (E.c.width * E.s)), clamp((e.clientY - r.top - E.oy) / (E.c.height * E.s))]; paint();
+};
+edc.onpointerup = edc.onpointercancel = () => { if (E) E.drag = -1; };
+addEventListener('resize', () => E && layout());
+$('#ok').onclick = async () => {
+  const { p, c, q, rot } = E; E = null; $('#ed').hidden = true; p.corners = q; if (rot) p.blob = await toBlob(c, .92); await update(p, c); c.width = 0;
+};
+$('#rst').onclick = () => { E.q = FULL.map(a => [...a]); paint(); };
+$('#rot').onclick = () => {                                 // 90° saat yönü; köşeler de döner
+  const c = E.c, n = document.createElement('canvas'); n.width = c.height; n.height = c.width;
+  const x = n.getContext('2d'); x.translate(n.width, 0); x.rotate(Math.PI / 2); x.drawImage(c, 0, 0); c.width = 0;
+  const r = ([a, b]) => [1 - b, a], q = E.q; E.q = [r(q[3]), r(q[0]), r(q[1]), r(q[2])]; E.c = n; E.rot = 1; layout();
+};
+$('#del').onclick = () => {
+  const p = E.p; E.c.width = 0; E = null; $('#ed').hidden = true; pages.splice(pages.indexOf(p), 1);
+  if (p.thumb) URL.revokeObjectURL(p.thumb); if (p.small) p.small.width = 0; drawStrip();
+};
+
+/* ---------- düğmeler ---------- */
+$('#shot').onclick = snap;
+$('#gal').onclick = () => $('#fg').click();
+$('#fg').onchange = $('#fc').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('#mode').onclick = async () => { mi = (mi + 1) % MODES.length; $('#mode').textContent = 'Mod: ' + MODES[mi][1]; for (const p of [...pages]) { await p.ready; await update(p); } };
+$('#mode').textContent = 'Mod: ' + MODES[0][1];
+$('#pdf').onclick = async () => {
+  if (!pages.length) return; $('#busy').hidden = false; $('#busy').textContent = 'Hazırlanıyor…';
+  try {
+    const blob = await buildPdf(), t = new Date(), z = v => String(v).padStart(2, '0');
+    const name = `tara-${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}-${z(t.getHours())}${z(t.getMinutes())}.pdf`;
+    pdf = { blob, name, n: blob.n, file: new File([blob], name, { type: 'application/pdf' }) };
+    $('#dm').textContent = `${blob.n} sayfa · ${(blob.size / 1e6).toFixed(1)} MB`;
+    $('#sh').hidden = !navigator.canShare?.({ files: [pdf.file] }); $('#done').hidden = false;
+  } catch (e) { alert('PDF oluşturulamadı: ' + e.message); }
+  $('#busy').hidden = true;
+};
+$('#sh').onclick = () => navigator.share({ files: [pdf.file], title: pdf.name }).catch(() => {});
+$('#dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(pdf.blob); a.download = pdf.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+$('#cl').onclick = () => $('#done').hidden = true;
+$('#nw').onclick = () => {                                  // yalnızca PDF'e giren sayfaları temizle
+  for (const p of pages.splice(0, pdf.n)) { if (p.thumb) URL.revokeObjectURL(p.thumb); if (p.small) p.small.width = 0; }
+  drawStrip(); $('#done').hidden = true;
+};
+const hdLabel = () => $('#hd').textContent = 'HD: ' + (hd ? 'açık' : 'kapalı');
+$('#hd').onclick = () => { hd = !hd; try { localStorage.setItem('hd', hd ? '1' : '0'); } catch (e) {} hdLabel(); };
+hdLabel(); $('#hd').hidden = !self.ImageCapture;            // yalnızca ImageCapture olan tarayıcılarda (Android Chrome) görünür
+document.addEventListener('visibilitychange', () => {       // arka plandan dönünce kamera ölmüşse yeniden başlat
+  const t = stream?.getVideoTracks()[0]; if (document.hidden || !t) return;
+  if (t.readyState !== 'live') { stream = null; startCam(); } else $('#v').play().catch(() => {});
+});
+
+startCam(); drawStrip();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
