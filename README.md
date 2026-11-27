@@ -11,9 +11,10 @@ Telefonla kitap sayfalarını art arda çek → düzleştirilmiş, tek bir A4 PD
 Galeri düğmesi mevcut fotoğrafları da ekler.
 
 ## Telefonda açma
-Kamera tarayıcıda yalnızca **HTTPS**'te (veya `localhost`) çalışır. En kolayları:
-- **GitHub Pages** / **Netlify Drop** / Cloudflare Pages: klasörü yükle, çıkan https adresini telefonda aç → "Ana ekrana ekle" ile uygulama gibi kurulur, internetsiz de çalışır.
-- Bilgisayarda deneme: `python -m http.server 8123` → `http://localhost:8123`.
+**https://imorionoriginal.github.io/camscanner/** adresini telefonda aç, kamera iznini ver, sonra:
+- Android Chrome: ⋮ → "Uygulamayı yükle" · iPhone Safari: Paylaş → "Ana Ekrana Ekle". Uygulama gibi açılır, internetsiz de çalışır.
+
+Kamera tarayıcıda yalnızca **HTTPS**'te (veya `localhost`) çalışır. Kendi kopyanı yayınlamak için klasörü GitHub Pages / Netlify Drop / Cloudflare Pages'e yükle; bilgisayarda denemek için `python -m http.server 8123` → `http://localhost:8123`.
 
 Fotoğraflar cihazdan çıkmaz; tüm işlem tarayıcıda yapılır.
 
