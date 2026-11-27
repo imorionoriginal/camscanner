@@ -78,7 +78,8 @@ async function startCam() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
     $('#v').srcObject = stream; $('#msg').hidden = true;
-    stream.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    const t = stream.getVideoTracks()[0], ec = t.getCapabilities?.().exposureCompensation;      // kâğıdı patlatma: -1 EV pozlama, sürekli odak (desteklenmeyen sessizce atlanır)
+    t.applyConstraints({ advanced: [{ focusMode: 'continuous' }, { exposureCompensation: ec ? Math.min(ec.max, Math.max(ec.min, -1)) : -1 }] }).catch(() => {});
   } catch (e) { $('#msg').textContent = 'Kamera açılamadı (' + e.name + '). Galeri ile ekleyebilirsin.'; }
 }
 function fit(src, w, h, max = MAXSRC) {
@@ -94,8 +95,10 @@ function sharpness(c) {                                    // gradient enerjisi:
 }
 async function still(t) {                                  // HD: sensörün tam çözünürlüklü fotoğrafı (Android Chrome); olmazsa null
   try {
-    const ic = new ImageCapture(t), W = (await ic.getPhotoCapabilities()).imageWidth;
-    const b = await createImageBitmap(await ic.takePhoto(W ? { imageWidth: Math.min(W.max, MAXSRC) } : undefined));
+    const ic = new ImageCapture(t), cap = await ic.getPhotoCapabilities(), W = cap.imageWidth, s = {};
+    if (W) s.imageWidth = Math.min(W.max, MAXSRC);
+    if (cap.fillLightMode?.includes('off')) s.fillLightMode = 'off';                            // flaş kapalı: kitap sayfasında parlama yapmasın
+    const b = await createImageBitmap(await ic.takePhoto(s));
     const c = fit(b, b.width, b.height); b.close?.(); return c;
   } catch (e) { return null; }
 }
@@ -252,16 +255,21 @@ function render(c, q, max, mode) {
   const r = document.createElement('canvas'); r.width = w; r.height = h; r.getContext('2d').putImageData(img, 0, 0); return r;
 }
 const lut = (lo, hi, soft) => Uint8Array.from({ length: 256 }, (_, i) => { let t = Math.min(1, Math.max(0, (i - lo) / (hi - lo))); if (soft) t = t * t * (3 - 2 * t); return Math.round(255 * t); });
-const LC = lut(25, 225, 0), LG = lut(95, 205, 1);          // LG: gri tonlu yazıyı siyaha, kağıdı beyaza iter
-function enhance(img, mode) {                               // 1) gölge/aydınlık gider: piksel / yerel arka plan  2) unsharp mask ile yazı kenarlarını keskinleştir
+const LC = Uint8Array.from({ length: 256 }, (_, i) => Math.round(255 * Math.pow(Math.min(1, Math.max(0, (i - 20) / 195)), 1.5))), LG = lut(95, 205, 1);   // LC: renkli (gamma: yazı koyulaşır), LG: yazıyı siyaha, kağıdı beyaza iter
+function rank(a, w, h, r, max) {                            // kare pencerede max (dilate) / min (erode)
+  const t = new Float32Array(w * h), o = new Float32Array(w * h), cl = (v, m) => v < 0 ? 0 : v > m ? m : v;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let m = a[y * w + x]; for (let k = -r; k <= r; k++) { const v = a[y * w + cl(x + k, w - 1)]; if (max ? v > m : v < m) m = v; } t[y * w + x] = m; }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let m = t[y * w + x]; for (let k = -r; k <= r; k++) { const v = t[cl(y + k, h - 1) * w + x]; if (max ? v > m : v < m) m = v; } o[y * w + x] = m; }
+  return o;
+}
+function enhance(img, mode) {                               // 1) ışığı düzelt: piksel / yerel kâğıt rengi (her kanal ayrı: renkli ışık da gider)  2) unsharp mask ile yazıyı keskinleştir
   if (mode === 'orig') return;
-  const { width: w, height: h, data: d } = img, k = Math.max(3, Math.round(Math.max(w, h) / 70)), bw = Math.ceil(w / k), bh = Math.ceil(h / k);
-  let bg = [0, 1, 2].map(() => new Float32Array(bw * bh));
-  const [R0, G0, B0] = bg;
-  for (let y = 0; y < h; y++) { const r = ((y / k) | 0) * bw; for (let x = 0; x < w; x++) { const j = r + ((x / k) | 0), i = 4 * (y * w + x);
-    if (d[i] > R0[j]) R0[j] = d[i]; if (d[i + 1] > G0[j]) G0[j] = d[i + 1]; if (d[i + 2] > B0[j]) B0[j] = d[i + 2]; } }
-  const [R, G, B] = bg = bg.map(a => blur(blur(a, bw, bh, 1), bw, bh, 1));
-  for (const Z of bg) { const s = Float32Array.from(Z).sort(), f = .4 * s[Math.floor(s.length * .9)]; for (let i = 0; i < Z.length; i++) if (Z[i] < f) Z[i] = f; }   // büyük koyu alanlar (fotoğraf/blok) beyaza yıkanmasın
+  const { width: w, height: h, data: d } = img, k = Math.max(1, Math.round(Math.max(w, h) / 320)), bw = Math.ceil(w / k), bh = Math.ceil(h / k);
+  const bg = [0, 1, 2].map(() => new Float32Array(bw * bh)), cnt = new Float32Array(bw * bh), [R0, G0, B0] = bg;
+  for (let y = 0; y < h; y++) { const r = ((y / k) | 0) * bw; for (let x = 0; x < w; x++) { const j = r + ((x / k) | 0), i = 4 * (y * w + x); R0[j] += d[i]; G0[j] += d[i + 1]; B0[j] += d[i + 2]; cnt[j]++; } }
+  // kâğıt haritası: küçük ızgarada blok ortalaması -> kapama (dilate+erode: yazıyı siler, gölge KENARINI korur) -> hafif blur. Eski blok-max+blur gölge kenarında hale yapıyordu.
+  const [R, G, B] = bg.map(a => { for (let i = 0; i < a.length; i++) a[i] /= cnt[i]; return blur(rank(rank(a, bw, bh, 5, true), bw, bh, 5, false), bw, bh, 1); });
+  for (const Z of [R, G, B]) { const s = Float32Array.from(Z).sort(), f = .3 * s[Math.floor(s.length * .9)]; for (let i = 0; i < Z.length; i++) if (Z[i] < f) Z[i] = f; }   // büyük koyu alanlar (fotoğraf/blok) beyaza yıkanmasın
   const ax = (n, N) => { const i0 = new Int32Array(n), i1 = new Int32Array(n), t = new Float32Array(n);
     for (let i = 0; i < n; i++) { const f = Math.min(N - 1, Math.max(0, (i + .5) / k - .5)), a = Math.floor(f); i0[i] = a; i1[i] = Math.min(N - 1, a + 1); t[i] = f - a; } return [i0, i1, t]; };
   const [xa, xb, xt] = ax(w, bw), [ya, yb, yt] = ax(h, bh), gray = mode === 'bw', Y = new Float32Array(w * h);

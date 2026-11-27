@@ -21,7 +21,8 @@ Fotoğraflar cihazdan çıkmaz; tüm işlem tarayıcıda yapılır.
 ## Nasıl çalışıyor
 - Kenar bulma: küçültülmüş görüntüde Otsu eşiği → en büyük açık renkli bölge → 4 köşe.
 - Düzleştirme: 4 köşeden homografi (perspektif) + bilinear örnekleme.
-- Okunabilirlik: küçük/bulanık sayfa 1,6× büyütülür; arka plan tahminiyle gölge/aydınlık düzeltilir; unsharp mask yazı kenarlarını keskinleştirir; Siyah-Beyaz modda gri yazı siyaha itilir.
+- Işık düzeltme: her renk kanalı için yerel "kâğıt rengi" haritası çıkarılır (blok ortalaması → kapama: yazıyı siler, gölge kenarını korur) ve piksel bu haritaya bölünür; renkli ışık, sert gölge ve parlama lekesi gider. Kamera −1 EV pozlamayla açılır (kâğıt patlamasın), HD modda flaş kapalıdır.
+- Okunabilirlik: küçük/bulanık sayfa 1,6× büyütülür; unsharp mask yazı kenarlarını keskinleştirir; Siyah-Beyaz modda gri yazı siyaha itilir.
 - Çekim: kapatıcıya basınca art arda 3 kare alınır, en keskini (gradyan enerjisi) seçilir; kare 4K'ya kadar tam çözünürlükte saklanır.
 - OCR ile "yazıyı yeniden yazma" bilerek yok: yanlış okunan harf baskıda kalıcı hata olur ve ~10 MB model gerekir.
 - PDF: JPEG'ler elle yazılmış minimal PDF'e gömülür (A4, sayfa yönüne göre dik/yatay).
